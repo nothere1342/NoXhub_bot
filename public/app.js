@@ -977,7 +977,7 @@ async function loadDiscordSettings() {
   const d = data.discord;
 
   body.innerHTML = `
-    <p class="muted" style="font-size:13px;margin-bottom:12px">Users run <span class="fmt">/host create</span> on Discord and automatically get a bot server with the same specs (plan below), plus panel login credentials.</p>
+    <p class="muted" style="font-size:13px;margin-bottom:12px">Users run <span class="fmt">/account create</span> on Discord and automatically get a bot server with the same specs (plan below), plus panel login credentials.</p>
     <div class="form-row">
       <div>
         <label>Status</label>
