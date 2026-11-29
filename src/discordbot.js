@@ -10,6 +10,11 @@ const API = 'https://discord.com/api/v10';
 const GATEWAY = 'wss://gateway.discord.gg/?v=10&encoding=json';
 const INTENTS = (1 << 12) | (1 << 15);
 const STEP_TIMEOUT = 5 * 60 * 1000;
+const OWNER_IDS = new Set((Array.isArray(config.ownerDiscordIds) ? config.ownerDiscordIds : []).map(String));
+
+function isOwner(discordId) {
+  return OWNER_IDS.has(String(discordId));
+}
 
 let conn = null;
 let reconnectTimer = null;
@@ -116,7 +121,7 @@ async function apiFetch(path, options = {}) {
 
 const COMMANDS = [
   {
-    name: 'host',
+    name: 'account',
     description: 'Manage your free bot hosting',
     options: [
       { name: 'create', description: 'Create your account + bot server (same specs for everyone)', type: 1 },
@@ -126,6 +131,30 @@ const COMMANDS = [
       { name: 'restart', description: 'Restart your server', type: 1 },
       { name: 'delete', description: 'Delete your server (permanent!)', type: 1 },
       { name: 'specs', description: 'Show the specs everyone gets', type: 1 },
+    ],
+  },
+  {
+    name: 'admin',
+    description: 'Owner only: manage the hosting panel',
+    options: [
+      { name: 'stats', description: 'Panel overview: users, servers, resources', type: 1 },
+      { name: 'servers', description: 'List every bot server on the panel', type: 1 },
+      { name: 'users', description: 'List registered accounts', type: 1 },
+      {
+        name: 'setlimit',
+        description: 'Set how many servers one user may create',
+        type: 1,
+        options: [
+          { name: 'username', description: 'Panel username', type: 3, required: true },
+          { name: 'limit', description: 'Servers allowed (1-10)', type: 4, required: true },
+        ],
+      },
+      {
+        name: 'delete',
+        description: 'Force-delete a bot server',
+        type: 1,
+        options: [{ name: 'name', description: 'Bot server name', type: 3, required: true }],
+      },
     ],
   },
 ];
@@ -188,6 +217,15 @@ function findUserBots(user) {
   return getDb().bots.filter((b) => b.ownerId === user.id);
 }
 
+function fmtUptime(seconds) {
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
 function statusEmoji(status) {
   return { running: '🟢', restarting: '🟠', crashed: '🔴', stopped: '⚪' }[status] || '⚪';
 }
@@ -207,8 +245,82 @@ function planText(plan) {
 async function alreadyHasServer(interaction, user, plan) {
   return respond(
     interaction,
-    `❌ **You have already made your server.** Only ${plan.maxBotsPerUser} per person — it is linked to your Discord account, so a VPN does not change anything. Use \`/host list\` to see it.`
+    `❌ **You have already made your server.** Only ${effectiveLimit(user, plan)} per person — it is linked to your Discord account, so a VPN does not change anything. Use \`/account list\` to see it.`
   );
+}
+
+function effectiveLimit(user, plan) {
+  if (user && isOwner(user.discordId)) return Infinity;
+  if (user?.botLimit) return user.botLimit;
+  return plan.maxBotsPerUser;
+}
+
+async function handleAdminCommand(interaction, discordUser, sub) {
+  if (!isOwner(discordUser.id)) {
+    return respond(interaction, '❌ This command is only for the panel **owners**.');
+  }
+  const db = getDb();
+  const name = sub?.name || 'stats';
+
+  if (name === 'stats') {
+    const bots = db.bots;
+    const running = bots.filter((b) => botManager.status(b) === 'running').length;
+    const crashed = bots.filter((b) => botManager.status(b) === 'crashed').length;
+    const s = discordSettings();
+    return respond(
+      interaction,
+      [
+        '**📊 Panel stats**',
+        `👥 Accounts: **${db.users.length}**`,
+        `🗂️ Bot servers: **${bots.length}** (${running} running, ${crashed} crashed)`,
+        `📦 Plan: ${s.plan.memoryMB} MB RAM · ${(s.plan.cpuPercent || 100) / 100} core · ${s.plan.storageMB} MB storage`,
+        `🤖 Discord bot: **${discordStatus()}**${discordError() ? ` — ${discordError()}` : ''}`,
+        `⏱️ Panel uptime: ${fmtUptime(process.uptime())}`,
+      ].join('\n')
+    );
+  }
+
+  if (name === 'servers') {
+    if (!db.bots.length) return respond(interaction, 'No bot servers exist yet.');
+    const lines = db.bots.map((b) => {
+      const owner = db.users.find((u) => u.id === b.ownerId);
+      return `${statusEmoji(botManager.status(b))} **${b.name}** (${b.runtime}) — owner: ${owner ? owner.username : b.ownerId} — ${botManager.status(b)}`;
+    });
+    return respond(interaction, ['**All bot servers:**', ...lines].join('\n').slice(0, 1900));
+  }
+
+  if (name === 'users') {
+    if (!db.users.length) return respond(interaction, 'No accounts registered yet.');
+    const lines = db.users.map((u) => {
+      const count = db.bots.filter((b) => b.ownerId === u.id).length;
+      const lim = u.botLimit ? `limit ${u.botLimit}` : 'default limit';
+      return `• **${u.username}**${u.discordUsername ? ` (${u.discordUsername})` : ''} — ${count} server(s), ${lim}${u.role === 'admin' ? ' — admin' : ''}`;
+    });
+    return respond(interaction, ['**All accounts:**', ...lines].join('\n').slice(0, 1900));
+  }
+
+  if (name === 'setlimit') {
+    const username = String(sub.options?.find((o) => o.name === 'username')?.value || '').toLowerCase();
+    const limit = Number(sub.options?.find((o) => o.name === 'limit')?.value || 0);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10) {
+      return respond(interaction, '❌ Limit must be a whole number between 1 and 10.');
+    }
+    const user = db.users.find((u) => u.username.toLowerCase() === username);
+    if (!user) return respond(interaction, `❌ No account named **${username}**.`);
+    user.botLimit = limit;
+    saveDb();
+    return respond(interaction, `✅ **${user.username}** can now create **${limit}** server(s).`);
+  }
+
+  if (name === 'delete') {
+    const botName = String(sub.options?.find((o) => o.name === 'name')?.value || '').toLowerCase();
+    const bot = db.bots.find((b) => b.name.toLowerCase() === botName);
+    if (!bot) return respond(interaction, `❌ No bot server named **${botName}**.`);
+    db.bots = db.bots.filter((b) => b.id !== bot.id);
+    saveDb();
+    botManager.destroy(bot);
+    return respond(interaction, `🗑️ **${bot.name}** and all its files were deleted.`);
+  }
 }
 
 async function handleInteraction(interaction) {
@@ -222,6 +334,10 @@ async function handleInteraction(interaction) {
   const option = interaction.data?.options?.[0];
   if (!option) return;
 
+  if (option.name === 'admin') {
+    return handleAdminCommand(interaction, discordUser, option.options?.[0]);
+  }
+
   const s = discordSettings();
   const plan = s.plan;
 
@@ -231,7 +347,7 @@ async function handleInteraction(interaction) {
 
   if (option.name === 'create') {
     const existing = getDb().users.find((u) => u.discordId === discordUser.id);
-    if (existing && findUserBots(existing).length >= plan.maxBotsPerUser) {
+    if (existing && findUserBots(existing).length >= effectiveLimit(existing, plan)) {
       return alreadyHasServer(interaction, existing, plan);
     }
     try {
@@ -258,7 +374,7 @@ async function handleInteraction(interaction) {
       timer: setTimeout(() => {
         if (pending.get(discordUser.id)) {
           pending.delete(discordUser.id);
-          dmSend(discordUser.id, '⌛ Signup expired. Run `/host create` again to start over.').catch(() => {});
+          dmSend(discordUser.id, '⌛ Signup expired. Run `/account create` again to start over.').catch(() => {});
         }
       }, STEP_TIMEOUT),
     });
@@ -267,19 +383,19 @@ async function handleInteraction(interaction) {
 
   const user = getDb().users.find((u) => u.discordId === discordUser.id);
   if (!user) {
-    return respond(interaction, 'You do not have an account yet. Use `/host create` first!');
+    return respond(interaction, 'You do not have an account yet. Use `/account create` first!');
   }
 
   if (option.name === 'list') {
     const bots = findUserBots(user);
-    if (!bots.length) return respond(interaction, 'You have no bot servers yet. Use `/host create`!');
+    if (!bots.length) return respond(interaction, 'You have no bot servers yet. Use `/account create`!');
     const lines = bots.map((b) => `${statusEmoji(botManager.status(b))} **${b.name}** — ${botManager.status(b)} (${b.runtime})`);
     return respond(interaction, ['**Your bot servers:**', ...lines].join('\n'));
   }
 
   if (['start', 'stop', 'restart', 'delete'].includes(option.name)) {
     const bots = findUserBots(user);
-    if (!bots.length) return respond(interaction, 'You have no server. Use `/host create` first!');
+    if (!bots.length) return respond(interaction, 'You have no server. Use `/account create` first!');
     const bot = bots[0];
 
     if (option.name === 'start') {
@@ -302,7 +418,7 @@ async function handleInteraction(interaction) {
       db.bots = db.bots.filter((b) => b.id !== bot.id);
       saveDb();
       botManager.destroy(bot);
-      return respond(interaction, `🗑️ **${bot.name}** and all its files were deleted. Run \`/host create\` to make a new one.`);
+      return respond(interaction, `🗑️ **${bot.name}** and all its files were deleted. Run \`/account create\` to make a new one.`);
     }
   }
 }
@@ -340,7 +456,7 @@ async function handleDmMessage(d) {
     entry.timer = setTimeout(() => {
       if (pending.get(author.id)) {
         pending.delete(author.id);
-        dmSend(author.id, '⌛ Signup expired. Run `/host create` again to start over.').catch(() => {});
+        dmSend(author.id, '⌛ Signup expired. Run `/account create` again to start over.').catch(() => {});
       }
     }, STEP_TIMEOUT);
     pending.set(author.id, entry);
@@ -356,7 +472,7 @@ async function handleDmMessage(d) {
     entry.timer = setTimeout(() => {
       if (pending.get(author.id)) {
         pending.delete(author.id);
-        dmSend(author.id, '⌛ Signup expired. Run `/host create` again to start over.').catch(() => {});
+        dmSend(author.id, '⌛ Signup expired. Run `/account create` again to start over.').catch(() => {});
       }
     }, STEP_TIMEOUT);
     pending.set(author.id, entry);
@@ -376,7 +492,7 @@ async function handleDmMessage(d) {
     entry.timer = setTimeout(() => {
       if (pending.get(author.id)) {
         pending.delete(author.id);
-        dmSend(author.id, '⌛ Signup expired. Run `/host create` again to start over.').catch(() => {});
+        dmSend(author.id, '⌛ Signup expired. Run `/account create` again to start over.').catch(() => {});
       }
     }, STEP_TIMEOUT);
     pending.set(author.id, entry);
@@ -389,7 +505,7 @@ async function handleRuntimeButton(interaction, discordUser) {
   if (!customId.startsWith('runtime:')) return;
   const entry = pending.get(discordUser.id);
   if (!entry || entry.step !== 'username' || Date.now() > entry.expires) {
-    return respond(interaction, '❌ This signup session expired. Run `/host create` again.');
+    return respond(interaction, '❌ This signup session expired. Run `/account create` again.');
   }
   const runtime = customId.endsWith('python') ? 'python' : 'node';
   const s = discordSettings();
@@ -398,7 +514,7 @@ async function handleRuntimeButton(interaction, discordUser) {
   const db = getDb();
   if (db.users.some((u) => u.username === entry.data.username)) {
     pending.delete(discordUser.id);
-    return respond(interaction, `❌ Username **${entry.data.username}** was taken while you were signing up. Run \`/host create\` again.`);
+    return respond(interaction, `❌ Username **${entry.data.username}** was taken while you were signing up. Run \`/account create\` again.`);
   }
 
   clearTimeout(entry.timer);
@@ -410,7 +526,7 @@ async function handleRuntimeButton(interaction, discordUser) {
     id: newId(),
     username,
     password: hashPassword(password),
-    role: 'user',
+    role: isOwner(discordUser.id) ? 'admin' : 'user',
     email: entry.data.email,
     discordId: discordUser.id,
     discordUsername: discordUser.username,
@@ -444,7 +560,7 @@ async function handleRuntimeButton(interaction, discordUser) {
         `⚙️ **Specs:** ${plan.memoryMB} MB RAM · ${(plan.cpuPercent || 100) / 100} core · ${plan.storageMB} MB storage`,
         `🌐 **Panel:** ${s.panelUrl}`,
         '',
-        `🔒 **Security notice:** Never share your password with anyone. Nobody from staff will ever ask for it. Log in, upload your code, install packages, and press **Start**. Manage your server anytime with \`/host list|start|stop\`.`,
+        `🔒 **Security notice:** Never share your password with anyone. Nobody from staff will ever ask for it. Log in, upload your code, install packages, and press **Start**. Manage your server anytime with \`/account list|start|stop\`.`,
       ].join('\n'),
     }),
   });

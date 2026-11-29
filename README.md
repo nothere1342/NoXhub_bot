@@ -15,7 +15,7 @@ Think "mini Pterodactyl" — but for Discord bots and 10x simpler.
 - **Multi-user** — user accounts with roles; users only see their own bots, admins see everything
 - **System stats** — CPU, RAM, disk, and per-bot usage on the dashboard
 - **Auto-start on panel boot** per bot
-- **Discord hosting bot** — users run `/host create` in your Discord server and
+- **Discord hosting bot** — users run `/account create` in your Discord server and
   automatically get a bot server with the same fixed specs, plus panel login
   credentials DM'd to them
 
@@ -36,13 +36,35 @@ duty-cycling) and storage by blocking uploads/saves over quota.
 Users then get (everything is ephemeral/private):
 
 ```
-/host create     →  opens a form: Email, Username, Bot name, Runtime
+/account create  →  opens a form: Email, Username, Bot name, Runtime
                     → account + server created, password auto-generated
                       (nox.<username>.xxxx) and shown once
-/host list       their server + status
-/host start|stop|restart name:<name>
-/host delete name:<name>
-/host specs      the plan everyone gets
+/account list    their server + status
+/account start|stop|restart
+/account delete  their server (permanent)
+/account specs   the plan everyone gets
+```
+
+### Owner commands (`/admin`)
+
+Discord users listed in `ownerDiscordIds` in `config.json` can use:
+
+```
+/admin stats                 panel overview: accounts, servers, plan, uptime
+/admin servers               list every bot server + owner + status
+/admin users                 list registered accounts
+/admin setlimit username:<name> limit:<1-10>
+                             let one user create more servers
+/admin delete name:<name>    force-delete any bot server
+```
+
+Owners also bypass the 1-server-per-person limit and get the **admin** panel
+role when they sign up through the bot.
+
+To set owners, add their Discord user IDs to `config.json`:
+
+```json
+"ownerDiscordIds": ["1147178007920914553", "1321312965093232711"]
 ```
 
 Accounts are linked to the Discord user ID — one account per person, so a VPN
