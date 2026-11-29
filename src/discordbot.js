@@ -4,6 +4,7 @@ import { getDb, saveDb, newId } from './db.js';
 import { hashPassword } from './auth.js';
 import { botManager } from './runner.js';
 import { createBotRecord } from './createbot.js';
+import { creationLimitStatus, tryConsumeCreation, resetCreationCount } from './creation-limit.js';
 import { config } from './config.js';
 
 const API = 'https://discord.com/api/v10';
@@ -58,6 +59,8 @@ export function publicDiscordSettings() {
     applicationId: s.applicationId,
     panelUrl: s.panelUrl,
     plan: s.plan,
+    creationLimit: s.creationLimit ?? 0,
+    creationWindowHours: s.creationWindowHours ?? 24,
     status: discordStatus(),
     error: discordError(),
     inviteUrl: s.applicationId
@@ -155,6 +158,16 @@ const COMMANDS = [
         type: 1,
         options: [{ name: 'name', description: 'Bot server name', type: 3, required: true }],
       },
+      {
+        name: 'limit',
+        description: 'Set how many servers can be created per time window',
+        type: 1,
+        options: [
+          { name: 'limit', description: 'Max creations per window (0 = unlimited)', type: 4, required: true },
+          { name: 'hours', description: 'Window length in hours (default 24)', type: 4 },
+        ],
+      },
+      { name: 'resetlimit', description: 'Reset the creation counter now', type: 1 },
     ],
   },
 ];
@@ -267,12 +280,16 @@ async function handleAdminCommand(interaction, discordUser, sub) {
     const running = bots.filter((b) => botManager.status(b) === 'running').length;
     const crashed = bots.filter((b) => botManager.status(b) === 'crashed').length;
     const s = discordSettings();
+    const st = creationLimitStatus();
     return respond(
       interaction,
       [
         '**📊 Panel stats**',
         `👥 Accounts: **${db.users.length}**`,
         `🗂️ Bot servers: **${bots.length}** (${running} running, ${crashed} crashed)`,
+        st.limit > 0
+          ? `🧾 Creation limit: **${st.used}/${st.limit}** used this ${st.windowHours}h window (left: **${st.remaining}**)`
+          : '🧾 Creation limit: **unlimited**',
         `📦 Plan: ${s.plan.memoryMB} MB RAM · ${(s.plan.cpuPercent || 100) / 100} core · ${s.plan.storageMB} MB storage`,
         `🤖 Discord bot: **${discordStatus()}**${discordError() ? ` — ${discordError()}` : ''}`,
         `⏱️ Panel uptime: ${fmtUptime(process.uptime())}`,
@@ -321,6 +338,34 @@ async function handleAdminCommand(interaction, discordUser, sub) {
     botManager.destroy(bot);
     return respond(interaction, `🗑️ **${bot.name}** and all its files were deleted.`);
   }
+
+  if (name === 'limit') {
+    const limit = Number(sub.options?.find((o) => o.name === 'limit')?.value ?? 0);
+    const hours = Number(sub.options?.find((o) => o.name === 'hours')?.value ?? 24);
+    if (!Number.isInteger(limit) || limit < 0 || limit > 10000) {
+      return respond(interaction, '❌ Limit must be a whole number between 0 and 10000 (0 = unlimited).');
+    }
+    if (!Number.isFinite(hours) || hours < 1 || hours > 720) {
+      return respond(interaction, '❌ Hours must be between 1 and 720.');
+    }
+    const s = discordSettings();
+    s.creationLimit = limit;
+    s.creationWindowHours = Math.floor(hours);
+    saveDb();
+    const st = creationLimitStatus();
+    return respond(
+      interaction,
+      limit === 0
+        ? '✅ Creation limit removed — unlimited signups again.'
+        : `✅ Limit set: **${st.limit}** server(s) per **${st.windowHours}h**. Used so far: **${st.used}**, left: **${st.remaining}**.`
+    );
+  }
+
+  if (name === 'resetlimit') {
+    resetCreationCount();
+    const st = creationLimitStatus();
+    return respond(interaction, `🔄 Creation counter reset. **${st.remaining}** slot(s) available now.`);
+  }
 }
 
 async function handleInteraction(interaction) {
@@ -349,6 +394,16 @@ async function handleInteraction(interaction) {
     const existing = getDb().users.find((u) => u.discordId === discordUser.id);
     if (existing && findUserBots(existing).length >= effectiveLimit(existing, plan)) {
       return alreadyHasServer(interaction, existing, plan);
+    }
+    if (!isOwner(discordUser.id)) {
+      const st = creationLimitStatus();
+      if (st.limit > 0 && st.remaining <= 0) {
+        const mins = Math.max(1, Math.ceil((st.resetsAt - Date.now()) / 60000));
+        return respond(
+          interaction,
+          `⚠️ **Server limit reached for now.** Only ${st.limit} server(s) per ${st.windowHours}h window — try again in about **${mins} minute(s)**.`
+        );
+      }
     }
     try {
       const dm = await openDm(discordUser.id);
@@ -519,6 +574,17 @@ async function handleRuntimeButton(interaction, discordUser) {
 
   clearTimeout(entry.timer);
   pending.delete(discordUser.id);
+
+  if (!isOwner(discordUser.id)) {
+    const claim = tryConsumeCreation();
+    if (!claim.ok) {
+      const mins = Math.max(1, Math.ceil((claim.resetsAt - Date.now()) / 60000));
+      return respond(
+        interaction,
+        `⚠️ **Server limit reached for now.** Only ${claim.limit} server(s) per ${claim.windowHours}h window — try again in about **${mins} minute(s)**.`
+      );
+    }
+  }
 
   const username = entry.data.username;
   const password = `nox.${username}.${crypto.randomBytes(2).toString('hex')}`;

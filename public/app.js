@@ -975,6 +975,7 @@ async function loadDiscordSettings() {
   }
   if (!body.isConnected) return;
   const d = data.discord;
+  const u = data.creationUsage || {};
 
   body.innerHTML = `
     <p class="muted" style="font-size:13px;margin-bottom:12px">Users run <span class="fmt">/account create</span> on Discord and automatically get a bot server with the same specs (plan below), plus panel login credentials.</p>
@@ -999,13 +1000,23 @@ async function loadDiscordSettings() {
       <div><label>Bots per user</label><input id="plan-bots" type="number" min="1" max="10" value="${d.plan?.maxBotsPerUser ?? 1}" /></div>
       <div><label>Auto-restart</label><select id="plan-restart"><option value="yes" ${d.plan?.autoRestart ? 'selected' : ''}>On</option><option value="no" ${d.plan?.autoRestart ? '' : 'selected'}>Off</option></select></div>
     </div>
+    <div class="form-row mt">
+      <div><label>Max new servers per window (0 = unlimited)</label><input id="create-limit" type="number" min="0" max="10000" value="${d.creationLimit ?? 0}" /></div>
+      <div><label>Window length (hours)</label><input id="create-window" type="number" min="1" max="720" value="${d.creationWindowHours ?? 24}" /></div>
+      <div><label>Used this window</label><div style="margin:6px 0 0">${u.limit > 0 ? `${u.used ?? 0} / ${u.limit} used — <b>${u.remaining ?? 0} left</b>` : '<span class="muted">Unlimited</span>'}</div></div>
+    </div>
     <label class="checkbox"><input type="checkbox" id="discord-enabled" ${d.enabled ? 'checked' : ''} /> Enabled (connect to Discord)</label>
     <div class="modal-actions" style="justify-content:flex-start">
       <button class="btn primary" id="discord-save">Save & connect</button>
       <button class="btn" id="discord-refresh">Refresh status</button>
+      <button class="btn" id="discord-reset-limit">Reset creation counter</button>
     </div>`;
 
   document.getElementById('discord-refresh').addEventListener('click', loadDiscordSettings);
+  document.getElementById('discord-reset-limit').addEventListener('click', async () => {
+    await handle(api('/admin/reset-creation-limit', { method: 'POST', body: {} }), 'Creation counter reset');
+    loadDiscordSettings();
+  });
   document.getElementById('discord-save').addEventListener('click', async () => {
     const token = document.getElementById('discord-token').value;
     const payload = {
@@ -1019,6 +1030,8 @@ async function loadDiscordSettings() {
           maxBotsPerUser: Number(document.getElementById('plan-bots').value) || 1,
           autoRestart: document.getElementById('plan-restart').value === 'yes',
         },
+        creationLimit: Number(document.getElementById('create-limit').value) || 0,
+        creationWindowHours: Number(document.getElementById('create-window').value) || 24,
       },
     };
     if (token.trim()) payload.discord.token = token.trim();

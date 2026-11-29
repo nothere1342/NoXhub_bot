@@ -33,6 +33,21 @@ Default plan (same for everyone): **512 MB RAM · 0.5 CPU core · 2 GB storage �
 1 server per person**. CPU is enforced by automatic throttling (SIGSTOP/SIGCONT
 duty-cycling) and storage by blocking uploads/saves over quota.
 
+### Creation limit (waves)
+
+Limit how many servers can be created per time window (e.g. **100 per 24h** —
+after 100 signups the bot says the limit is reached, and the next window allows
+100 more). Set it in Admin → Discord hosting bot → *Max new servers per window*,
+or live from Discord:
+
+```
+/admin limit limit:<n> hours:<h>   set the wave size and window (0 = unlimited)
+/admin resetlimit                  reset the counter right now
+```
+
+The counter also resets itself automatically when the window expires, and
+`/admin stats` shows how many slots are left. Admins/owners are exempt.
+
 Users then get (everything is ephemeral/private):
 
 ```
@@ -56,6 +71,9 @@ Discord users listed in `ownerDiscordIds` in `config.json` can use:
 /admin setlimit username:<name> limit:<1-10>
                              let one user create more servers
 /admin delete name:<name>    force-delete any bot server
+/admin limit limit:<n> hours:<h>
+                             max servers created per time window (0 = unlimited)
+/admin resetlimit            reset the creation counter now
 ```
 
 Owners also bypass the 1-server-per-person limit and get the **admin** panel

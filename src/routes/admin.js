@@ -4,12 +4,13 @@ import { getDb, saveDb, newId } from '../db.js';
 import { getSystemStats, getBotStats } from '../stats.js';
 import { botManager } from '../runner.js';
 import { publicDiscordSettings, discordSettings, restartDiscord } from '../discordbot.js';
+import { creationLimitStatus, resetCreationCount } from '../creation-limit.js';
 
 const router = Router();
 router.use(requireAuth, requireAdmin);
 
 router.get('/settings', (req, res) => {
-  res.json({ discord: publicDiscordSettings() });
+  res.json({ discord: publicDiscordSettings(), creationUsage: creationLimitStatus() });
 });
 
 router.put('/settings', (req, res) => {
@@ -32,10 +33,23 @@ router.put('/settings', (req, res) => {
       if (Number.isFinite(maxBots)) s.plan.maxBotsPerUser = Math.max(1, Math.min(10, Math.floor(maxBots)));
       if (d.plan.autoRestart !== undefined) s.plan.autoRestart = !!d.plan.autoRestart;
     }
+    if (d.creationLimit !== undefined) {
+      const n = Number(d.creationLimit);
+      if (Number.isFinite(n)) s.creationLimit = Math.max(0, Math.min(10000, Math.floor(n)));
+    }
+    if (d.creationWindowHours !== undefined) {
+      const n = Number(d.creationWindowHours);
+      if (Number.isFinite(n)) s.creationWindowHours = Math.max(1, Math.min(720, Math.floor(n)));
+    }
     saveDb();
     restartDiscord();
   }
-  res.json({ discord: publicDiscordSettings() });
+  res.json({ discord: publicDiscordSettings(), creationUsage: creationLimitStatus() });
+});
+
+router.post('/reset-creation-limit', (req, res) => {
+  resetCreationCount();
+  res.json({ creationUsage: creationLimitStatus() });
 });
 
 router.get('/users', (req, res) => {

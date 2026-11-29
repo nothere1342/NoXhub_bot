@@ -10,6 +10,7 @@ import { logStore } from '../logs.js';
 import { getBotStats } from '../stats.js';
 import { createBotRecord, starterTemplate } from '../createbot.js';
 import { discordSettings } from '../discordbot.js';
+import { tryConsumeCreation } from '../creation-limit.js';
 import { botDiskUsage } from '../usage.js';
 
 const router = Router();
@@ -115,6 +116,12 @@ router.post('/', (req, res) => {
     if (owned >= plan.maxBotsPerUser) {
       return res.status(400).json({
         error: `You have already made your server — only ${plan.maxBotsPerUser} per person. Delete it first to create a new one.`,
+      });
+    }
+    const claim = tryConsumeCreation();
+    if (!claim.ok) {
+      return res.status(429).json({
+        error: `Creation limit reached (${claim.limit} per ${claim.windowHours}h) — try again later.`,
       });
     }
   }
