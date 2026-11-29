@@ -1,0 +1,17 @@
+{
+  "name": "botpanel",
+  "version": "1.0.0",
+  "description": "Self-hosted panel for hosting Node.js and Python Discord bots on a VPS",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=18.15"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
